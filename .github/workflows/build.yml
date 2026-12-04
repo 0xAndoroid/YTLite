@@ -4,23 +4,40 @@ on:
   pull_request:
     paths:
       - 'Unlock521/**'
-      - '.github/workflows/_build_tweaks.yml'
+      - '.github/actions/build-tweaks/**'
       - '.github/workflows/main.yml'
-      - '.github/workflows/ytp_beta.yml'
       - '.github/workflows/cyan_ts.yml'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    uses: ./.github/workflows/_build_tweaks.yml
-    with:
-      enable_youpip: false
-      enable_ytuhd: false
-      enable_yq: false
-      enable_ryd: false
-      enable_ytabc: false
-      enable_demc: false
-      enable_localization: false
-      tweak_version: '6.0'
+    name: Build unlocked packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github
+
+      - name: Build tweaks
+        uses: ./.github/actions/build-tweaks
+        with:
+          enable_youpip: false
+          enable_ytuhd: false
+          enable_yq: false
+          enable_ryd: false
+          enable_ytabc: false
+          enable_demc: false
+          enable_localization: false
+          tweak_version: '6.0'
+
+  companion:
+    name: Verify YTLiteUnlock companion
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Run companion tests
+        run: sh Unlock521/tests/verify_companion.sh
