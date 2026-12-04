@@ -1,6 +1,7 @@
 name: Build packages
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - 'Unlock521/**'
@@ -31,7 +32,7 @@ jobs:
           enable_ytabc: false
           enable_demc: false
           enable_localization: false
-          tweak_version: '6.0'
+          tweak_version: '6.0.1'
 
   companion:
     name: Verify YTLiteUnlock companion
