@@ -20,23 +20,31 @@ RELEASES = {
         "6.0",
         ((0xC1FF8, 0xC22AC), (0xC2CC0, 0xC2FD4)),
     ),
+    "0f330add8a52d3d50c8bf5527ede90c813e88e86ea0ba99d64760faac2e832ed": (
+        "6.0.1",
+        ((0xCA424, 0xCA79C), (0xCB480, 0xCB0EC)),
+    ),
 }
 
 
 def patch_binary(data):
     release = RELEASES.get(hashlib.sha256(data).hexdigest())
     if release is None:
-        raise ValueError("Unsupported YTLite binary; expected an unmodified 5.2.1, 5.2.2 or 6.0 arm64 release")
+        raise ValueError("Unsupported YTLite binary; expected an unmodified 5.2.1, 5.2.2, 6.0 or 6.0.1 arm64 release")
 
     version, branches = release
     patched = bytearray(data)
     # Keep the existing preference reads and main-queue dispatch, skipping only their gates.
     for source, target in branches:
-        struct.pack_into("<I", patched, source, 0x14000000 | ((target - source) // 4))
+        struct.pack_into("<I", patched, source, 0x14000000 | (((target - source) // 4) & 0x3FFFFFF))
     if version == "6.0":
         # 6.0 registration only defers callbacks. Tail-call dispatch_async(main, block):
         # mov x1,x0; adrp x0,0x20c1000; ldr x0,[x0,#0x870]; b 0x17a4098
         patched[0xBF314:0xBF324] = bytes.fromhex("e10300aa 000001d0 003844f9 5e935b14")
+    elif version == "6.0.1":
+        # 6.0.1 registration only defers callbacks. Tail-call dispatch_async(main, block):
+        # mov x1,x0; adrp x0,0x20d1000; ldr x0,[x0,#0x870]; b 0x17b0b58
+        patched[0xC7680:0xC7690] = bytes.fromhex("e10300aa 400001d0 003844f9 33a55b14")
     return version, patched
 
 

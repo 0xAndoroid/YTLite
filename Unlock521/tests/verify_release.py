@@ -26,6 +26,14 @@ BLOCK = 0x4003000
 RETURN = 0x4300000
 STACK = 0x4400000
 
+# These functions are no longer exported; patch_binary pins the full binary hash.
+SYMBOLS = {
+    "6.0": {"_ytpBool": 0xC1DDC, "_ytpInt": 0xC2AA4, "_ptnRegisterBlock": 0xBF314},
+    "6.0.1": {"_ytpBool": 0xCA154, "_ytpInt": 0xCAE1C, "_ptnRegisterBlock": 0xC7680},
+}
+ACCESS_CHECK = {"6.0": 0xC24BC, "6.0.1": 0xCA830}
+STATE = {"6.0": (0x2363040, 0x2363080), "6.0.1": (0x2375748, 0x2375788)}  # (locked, once)
+
 
 class Runtime:
     def __init__(self, data, version, value=1, ready=False, locked=False, access=False):
@@ -52,8 +60,8 @@ class Runtime:
             self.vm.mem_write(0x1225D10, bytes([ready, locked]))
             once = 0x1225D30
         else:
-            self.vm.mem_write(0x2363040, bytes([locked]))
-            once = 0x2363080
+            locked_address, once = STATE[version]
+            self.vm.mem_write(locked_address, bytes([locked]))
         self.vm.mem_write(once, struct.pack("<q", -1))
         self.version = version
         self.value = value
@@ -69,7 +77,7 @@ class Runtime:
 
     def hook(self, vm, address, size, data):
         if ((self.version == "5.2.2" and address == 0x239C8)
-                or (self.version == "6.0" and address == 0xC24BC)):
+                or address == ACCESS_CHECK.get(self.version)):
             self.return_value(self.access)
             return
         name = self.imports.get(address)
@@ -96,7 +104,7 @@ class Runtime:
                 raise AssertionError(f"Unexpected selector: {selector}")
         elif name == "_dispatch_async":
             assert self.imports[x0] == "__dispatch_main_q", "Hook installation left the main queue"
-            if self.version == "6.0":
+            if self.version in ("6.0", "6.0.1"):
                 captured = x1
             else:
                 captured, = struct.unpack("<Q", bytes(vm.mem_read(x1 + 32, 8)))
@@ -106,10 +114,8 @@ class Runtime:
         self.return_value(result)
 
     def call(self, symbol, argument):
-        if self.version == "6.0":
-            # These functions are no longer exported; patch_binary pins the full binary hash.
-            address = {"_ytpBool": 0xC1DDC, "_ytpInt": 0xC2AA4, "_ptnRegisterBlock": 0xBF314}[symbol]
-        else:
+        address = SYMBOLS.get(self.version, {}).get(symbol)
+        if address is None:
             address = self.binary.get_symbol(symbol).export_info.address
         self.vm.reg_write(UC_ARM64_REG_SP, STACK)
         self.vm.reg_write(UC_ARM64_REG_LR, RETURN)
@@ -136,7 +142,7 @@ def verify(data):
     for ready in (False, True):
         runtime = Runtime(data, version, ready=ready)
         runtime.call("_ptnRegisterBlock", BLOCK)
-        dispatches = ready and version != "6.0"
+        dispatches = ready and version not in ("6.0", "6.0.1")
         assert runtime.queued == ([BLOCK] if dispatches else [])
         assert runtime.deferred == ([] if dispatches else [BLOCK])
         runtime = Runtime(patched, version, ready=ready)
