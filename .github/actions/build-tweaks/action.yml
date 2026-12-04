@@ -125,6 +125,8 @@ runs:
     - name: Patch YouTube Plus feature gates
       shell: bash
       run: |
+        # The patcher signs the dylib with ldid; it ships inside the iOS toolchain.
+        export PATH="$THEOS/toolchain/linux/iphone/bin:$PATH"
         uv run Unlock521/tests/verify_release.py ytplus.deb
         uv run python Unlock521/patch_tweak.py ytplus.deb ytplus-unlocked.deb
         mv ytplus-unlocked.deb ytplus.deb
