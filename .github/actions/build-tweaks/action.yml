@@ -44,16 +44,9 @@ runs:
     - name: Checkout YTLite companion sources
       uses: actions/checkout@v6
 
-    - name: Check integrations
-      id: flags
+    - name: Set Theos path
       shell: bash
-      run: |
-        if [[ "${{ inputs.enable_youpip }}${{ inputs.enable_ytuhd }}${{ inputs.enable_yq }}${{ inputs.enable_ryd }}${{ inputs.enable_ytabc }}${{ inputs.enable_demc }}" == *true* ]]; then
-          echo "any=true" >> $GITHUB_OUTPUT
-        else
-          echo "any=false" >> $GITHUB_OUTPUT
-        fi
-        echo "THEOS=${{ github.workspace }}/theos" >> $GITHUB_ENV
+      run: echo "THEOS=${{ github.workspace }}/theos" >> $GITHUB_ENV
 
     - name: Install Dependencies
       shell: bash
@@ -132,7 +125,6 @@ runs:
         mv ytplus-unlocked.deb ytplus.deb
 
     - name: Clone YouTubeHeader
-      if: ${{ steps.flags.outputs.any == 'true' }}
       shell: bash
       run: |
         if [ -d "$THEOS/include/YouTubeHeader" ]; then
@@ -146,7 +138,6 @@ runs:
         fi
 
     - name: Clone PSHeader
-      if: ${{ steps.flags.outputs.any == 'true' }}
       shell: bash
       run: |
         if [ -d "$THEOS/include/PSHeader" ]; then
@@ -176,7 +167,6 @@ runs:
       run: git clone --quiet --depth=1 https://github.com/PoomSmart/YTABConfig.git
 
     - name: Clone YouGroupSettings
-      if: ${{ inputs.enable_youpip == 'true' || inputs.enable_ytuhd == 'true' || inputs.enable_yq == 'true' || inputs.enable_ryd == 'true' || inputs.enable_demc == 'true' }}
       shell: bash
       run: git clone --quiet --depth=1 https://github.com/PoomSmart/YouGroupSettings.git
 
@@ -224,7 +214,6 @@ runs:
         mv packages/*.deb ../ytabc.deb
 
     - name: Build YouGroupSettings
-      if: ${{ inputs.enable_youpip == 'true' || inputs.enable_ytuhd == 'true' || inputs.enable_yq == 'true' || inputs.enable_ryd == 'true' || inputs.enable_demc == 'true' }}
       shell: bash
       run: |
         cd YouGroupSettings && make clean package DEBUG=0 FINALPACKAGE=1
@@ -284,3 +273,9 @@ runs:
       run: |
         cd Unlock521 && make clean package DEBUG=0 FINALPACKAGE=1
         mv packages/*.deb ../ytliteunlock.deb
+
+    - name: Build DeArrow (clickbait title and thumbnail replacement)
+      shell: bash
+      run: |
+        cd DeArrow && make clean package DEBUG=0 FINALPACKAGE=1
+        mv packages/*.deb ../dearrow.deb
