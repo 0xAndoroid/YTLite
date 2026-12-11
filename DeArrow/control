@@ -1,0 +1,8 @@
+Package: com.andoroid.dearrow
+Name: DeArrow
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Replaces YouTube clickbait titles and thumbnails using community submissions from DeArrow
+Maintainer: andoroid
+Author: andoroid
+Section: Tweaks
