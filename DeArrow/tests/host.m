@@ -486,6 +486,74 @@ static void RunAllTests(void) {
     CHECK([txtA.attributedText.string isEqualToString:dearrowTitle], "shelf card A title replaced");
     CHECK([txtB.attributedText.string isEqualToString:@"Card B Unrelated"], "shelf card B untouched");
 
+    ELMCellNode *reuse = [ELMCellNode new];
+    ELMImageNode *thumb = [ELMImageNode new];
+    ELMTextNode *text = [ELMTextNode new];
+    [reuse addSubnode:thumb];
+    [reuse addSubnode:text];
+    NSURL *urlA = [NSURL URLWithString:@"https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"];
+    text.attributedText = Attr(@"Original A", 16);
+    [thumb cachedImageWithURL:urlA callbackQueue:nil completion:nil];
+    CHECK([text.attributedText.string isEqual:dearrowTitle], "cached title bound to A");
+    NSAttributedString *originalB = Attr(@"Original B", 16);
+    text.attributedText = originalB;
+    [text controllerDidApplyProperties];
+    CHECK([text.attributedText isEqual:originalB], "new text before B's URL does not borrow A's title");
+    [thumb downloadImageWithURL:urlA shouldRetry:YES callbackQueue:nil downloadProgress:nil completion:nil];
+    CHECK([text.attributedText isEqual:originalB], "the download for A cannot reclaim B after the cache lookup");
+    [thumb cachedImageWithURL:@"https://i.ytimg.com/vi/yyyyyyyyyyy/hqdefault.jpg" callbackQueue:nil completion:nil];
+    DASetReplaceTitles(NO);
+    DASetReplaceTitles(YES);
+    CHECK([text.attributedText isEqual:originalB], "no submission for B leaves B intact across toggles");
+
+    [thumb cachedImageWithURL:urlA callbackQueue:nil completion:nil];
+    [thumb cachedImageWithURL:@"https://yt3.ggpht.com/ytc/avatar" callbackQueue:nil completion:nil];
+    text.attributedText = Attr(@"Channel name", 16);
+    [text controllerDidApplyProperties];
+    CHECK([text.attributedText.string isEqual:@"Channel name"], "an avatar cannot retain a video binding");
+
+    for (NSArray<NSAttributedString *> *titles in @[
+        @[Attr(@"A view from orbit", 15), originalB],
+        @[Attr(@"Original B", 15), originalB],
+        @[Attr(@"Original A", 15), Attr(dearrowTitle, 16)],
+    ]) {
+        ELMCellNode *card = [ELMCellNode new];
+        ELMImageNode *image = [ELMImageNode new];
+        ELMTextNode *caption = [ELMTextNode new];
+        [card addSubnode:image];
+        [card addSubnode:caption];
+        caption.attributedText = titles[0];
+        [image cachedImageWithURL:urlA callbackQueue:nil completion:nil];
+        caption.attributedText = titles[1];
+        [caption controllerDidApplyProperties];
+        [image cachedImageWithURL:@"https://i.ytimg.com/vi/yyyyyyyyyyy/hqdefault.jpg" callbackQueue:nil completion:nil];
+        DASetReplaceTitles(NO);
+        DASetReplaceTitles(YES);
+        CHECK([caption.attributedText isEqual:titles[1]], "B keeps its own attributed title even if it matches A or its replacement");
+    }
+
+    text.attributedText = Attr(@"Shared video title", 16);
+    [thumb cachedImageWithURL:urlA callbackQueue:nil completion:nil];
+    CHECK([text.attributedText.string isEqual:dearrowTitle], "original title learned from the active video");
+    ELMCellNode *unbound = [ELMCellNode new];
+    [reuse.subnodes removeObject:text];
+    [unbound addSubnode:text];
+    text.attributedText = Attr(@"Shared video title", 16);
+    [text controllerDidApplyProperties];
+    CHECK([text.attributedText.string isEqual:@"Shared video title"], "same original as the player does not identify a new card");
+
+    ELMCellNode *row = [ELMCellNode new];
+    ASDisplayNode *left = [ASDisplayNode new], *right = [ASDisplayNode new];
+    ELMImageNode *leftImage = [ELMImageNode new];
+    ELMTextNode *leftTitle = [ELMTextNode new], *rightTitle = [ELMTextNode new];
+    leftTitle.attributedText = Attr(@"The view from above", 15);
+    rightTitle.attributedText = Attr(@"The next video", 17);
+    [left addSubnode:leftImage]; [left addSubnode:leftTitle];
+    [right addSubnode:[ELMImageNode new]]; [right addSubnode:rightTitle];
+    [row addSubnode:left]; [row addSubnode:right];
+    [leftImage cachedImageWithURL:urlA callbackQueue:nil completion:nil];
+    CHECK([rightTitle.attributedText.string isEqual:@"The next video"], "filtered title cannot redirect branding to a sibling");
+
     UIImage *avatarImg = SolidImage(UIColor.greenColor, CGSizeMake(48, 48));
     [imgNode cachedImageWithURL:[NSURL URLWithString:@"https://yt3.ggpht.com/ytc/avatar=s88"]
                   callbackQueue:nil completion:nil];
@@ -494,6 +562,10 @@ static void RunAllTests(void) {
 
     YTSettingsSectionItem *clearItem = del.lastItems[3];
     CHECK(![clearItem.detailTextBlock() isEqualToString:@"Empty"], "cache non-empty before clear");
+    __block BOOL deliveredAfterClear = NO;
+    DARequestBrandingForVideoID(@"dQw4w9WgXcQ", ^(DABrandingRecord *record, BOOL error) {
+        deliveredAfterClear = record != nil;
+    });
     clearItem.selectBlock(nil, 0);
     CHECK([clearItem.detailTextBlock() isEqualToString:@"Empty"], "cache empty after clear");
 
@@ -515,7 +587,8 @@ static void RunAllTests(void) {
     DASetRateLimitForTesting(90, 60.0, nil);
     CHECK(gotFirst && gotSecond, "queued branding request drained automatically after rate-limit window rollover");
 
-    LogLine(@"ALL 16 DEARROW SIMULATOR TESTS PASSED!");
+    CHECK(!deliveredAfterClear, "Clear discards branding queued before it, not the next generation");
+    LogLine(@"ALL DEARROW SIMULATOR TESTS PASSED!");
     FlushLogAndExit(0);
 }
 

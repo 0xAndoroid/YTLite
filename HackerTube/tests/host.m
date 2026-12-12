@@ -575,11 +575,18 @@ static void RunSwitchOn(UIWindow *window) {
     window.rootViewController = offline;
     UIView *failure = Identified(offline, @"hackertube.failure");
     Check(failure.hidden, @"no failure message while the first load is in progress");
+    WKWebView *pending = WebView(offline);
+    NSURL *browse = [unreachable URLByAppendingPathComponent:@"browse"];
+    [pending loadRequest:[NSURLRequest requestWithURL:browse]];
+    Check(Wait(20, ^BOOL { return !pending.loading && !failure.hidden; }) && pending.hidden,
+          @"a replacement navigation that fails before Home commits offers Retry");
+
+    UIButton *retry = (UIButton *)Identified(offline, @"hackertube.retry");
+    [retry sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
     Check(Wait(20, ^BOOL { return !failure.hidden; }) && WebView(offline).hidden,
           @"an unreachable site shows the failure message instead of the page");
     NSData *page = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"fixture" withExtension:@"html"]];
     Check(Serve(port, page, YES), @"the site becomes reachable");
-    UIButton *retry = (UIButton *)Identified(offline, @"hackertube.retry");
     [retry sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
     BOOL (^namesStatus)(UIView *) = ^BOOL(UIView *label) {
         return [label isKindOfClass:UILabel.class] && [((UILabel *)label).text containsString:@"503"];
@@ -592,6 +599,14 @@ static void RunSwitchOn(UIWindow *window) {
     [retry sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
     Check(Wait(20, ^BOOL { return failure.hidden && [Script(WebView(offline), @"Array.isArray(window.routed)") boolValue]; })
           && !WebView(offline).hidden, @"Retry loads the page and removes the failure message");
+
+    WKWebView *loaded = WebView(offline);
+    WKNavigation *link = [loaded loadRequest:[NSURLRequest requestWithURL:browse]];
+    Check(Wait(10, ^BOOL { return [Script(loaded, @"location.pathname") isEqual:@"/browse"]; }),
+          @"a same-site navigation replaces Home");
+    NSError *lost = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNetworkConnectionLost userInfo:nil];
+    [loaded.navigationDelegate webView:loaded didFailNavigation:link withError:lost];
+    Check(!failure.hidden && loaded.hidden, @"failure after the link commits offers Retry");
     CheckSettings();
 }
 

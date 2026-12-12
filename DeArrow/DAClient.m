@@ -200,13 +200,16 @@ static void DASchedulePersistLocked(void) {
     DAPersistScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        os_unfair_lock_lock(&DAClientLock);
-        DAPersistScheduled = NO;
-        DAEvictStoreLocked();
-        NSDictionary *snapshot = [DAStore copy];
-        os_unfair_lock_unlock(&DAClientLock);
-        if (snapshot) {
-            [NSUserDefaults.standardUserDefaults setObject:snapshot forKey:DABrandingStoreKey];
+        // Serialize with Clear without holding DAClientLock across defaults notifications.
+        @synchronized (DABrandingRecord.class) {
+            os_unfair_lock_lock(&DAClientLock);
+            DAPersistScheduled = NO;
+            DAEvictStoreLocked();
+            NSDictionary *snapshot = [DAStore copy];
+            os_unfair_lock_unlock(&DAClientLock);
+            if (snapshot.count) {
+                [NSUserDefaults.standardUserDefaults setObject:snapshot forKey:DABrandingStoreKey];
+            }
         }
     });
 }
@@ -284,11 +287,15 @@ static void DASchedulePumpRetryLocked(NSTimeInterval delaySeconds) {
     });
 }
 
-static void DADispatchBrandingWaiters(NSArray<DABrandingCompletion> *waiters,
+static void DADispatchBrandingWaiters(NSArray<DABrandingCompletion> *waiters, uint64_t epoch,
                                       DABrandingRecord *record, BOOL networkError) {
     if (waiters.count == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         for (DABrandingCompletion cb in waiters) {
+            os_unfair_lock_lock(&DAClientLock);
+            BOOL current = epoch == DACacheEpoch;
+            os_unfair_lock_unlock(&DAClientLock);
+            if (!current) return;
             cb(record, networkError);
         }
     });
@@ -313,7 +320,7 @@ static void DAStartBrandingFetch(NSString *videoID, uint64_t epoch) {
         [DABrandingWaiters removeObjectForKey:videoID];
         if (DAActiveBrandingRequests > 0) DAActiveBrandingRequests--;
         os_unfair_lock_unlock(&DAClientLock);
-        DADispatchBrandingWaiters(waiters, nil, YES);
+        DADispatchBrandingWaiters(waiters, epoch, nil, YES);
         DAPumpQueue();
         return;
     }
@@ -368,7 +375,7 @@ static void DAStartBrandingFetch(NSString *videoID, uint64_t epoch) {
               }
               os_unfair_lock_unlock(&DAClientLock);
 
-              DADispatchBrandingWaiters(waiters, record, networkError);
+              DADispatchBrandingWaiters(waiters, epoch, record, networkError);
               DAPumpQueue();
           }];
 
@@ -394,8 +401,9 @@ static void DAPumpQueue(void) {
             if (fresh != nil) {
                 NSArray<DABrandingCompletion> *waiters = [DABrandingWaiters[candidate] copy];
                 [DABrandingWaiters removeObjectForKey:candidate];
+                uint64_t acceptedEpoch = DACacheEpoch;
                 os_unfair_lock_unlock(&DAClientLock);
-                DADispatchBrandingWaiters(waiters, fresh, NO);
+                DADispatchBrandingWaiters(waiters, acceptedEpoch, fresh, NO);
                 os_unfair_lock_lock(&DAClientLock);
                 continue;
             }
@@ -425,6 +433,7 @@ void DARequestBrandingForVideoID(NSString *videoID,
 
     os_unfair_lock_lock(&DAClientLock);
     DAInitClientLocked();
+    uint64_t epoch = DACacheEpoch;
     cached = DAFreshRecordLocked(validID);
     if (!cached) {
         NSMutableArray<DABrandingCompletion> *waiters = DABrandingWaiters[validID];
@@ -450,7 +459,7 @@ void DARequestBrandingForVideoID(NSString *videoID,
 
     if (cached) {
         if (completion) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(cached, NO); });
+            DADispatchBrandingWaiters(@[completion], epoch, cached, NO);
         }
         return;
     }
@@ -483,6 +492,10 @@ void DARequestThumbnailForVideoID(NSString *videoID, double timestamp,
 
     os_unfair_lock_lock(&DAClientLock);
     DAInitClientLocked();
+    if (![DAStore[validID][@"t"] isEqual:@(timestamp)]) {
+        os_unfair_lock_unlock(&DAClientLock);
+        return;
+    }
     cached = [DAImageCache objectForKey:validID];
     if (!cached) {
         NSNumber *negUntil = DAThumbNegativeUntil[validID];
@@ -591,23 +604,25 @@ NSUInteger DACachedEntryCount(void) {
 }
 
 NSUInteger DAClearAllCaches(void) {
-    os_unfair_lock_lock(&DAClientLock);
-    DAInitClientLocked();
-    DACacheEpoch++;
-    NSUInteger removed = DAStore.count;
-    for (NSURLSessionDataTask *task in DABrandingTasks.allValues) [task cancel];
-    for (NSURLSessionDataTask *task in DAThumbTasks.allValues) [task cancel];
-    [DABrandingTasks removeAllObjects];
-    [DABrandingWaiters removeAllObjects];
-    [DAPendingVideoIDs removeAllObjects];
-    [DAThumbTasks removeAllObjects];
-    [DAThumbWaiters removeAllObjects];
-    [DAThumbNegativeUntil removeAllObjects];
-    [DAStore removeAllObjects];
-    [DAImageCache removeAllObjects];
-    DAActiveBrandingRequests = 0;
-    os_unfair_lock_unlock(&DAClientLock);
+    @synchronized (DABrandingRecord.class) {
+        os_unfair_lock_lock(&DAClientLock);
+        DAInitClientLocked();
+        DACacheEpoch++;
+        NSUInteger removed = DAStore.count;
+        for (NSURLSessionDataTask *task in DABrandingTasks.allValues) [task cancel];
+        for (NSURLSessionDataTask *task in DAThumbTasks.allValues) [task cancel];
+        [DABrandingTasks removeAllObjects];
+        [DABrandingWaiters removeAllObjects];
+        [DAPendingVideoIDs removeAllObjects];
+        [DAThumbTasks removeAllObjects];
+        [DAThumbWaiters removeAllObjects];
+        [DAThumbNegativeUntil removeAllObjects];
+        [DAStore removeAllObjects];
+        [DAImageCache removeAllObjects];
+        DAActiveBrandingRequests = 0;
+        os_unfair_lock_unlock(&DAClientLock);
 
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:DABrandingStoreKey];
-    return removed;
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:DABrandingStoreKey];
+        return removed;
+    }
 }

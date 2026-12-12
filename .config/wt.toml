@@ -1,0 +1,5 @@
+[[pre-merge]]
+hackertube = "make -B -C HackerTube"
+
+[[pre-merge]]
+dearrow = "make -B -C DeArrow"
