@@ -22,7 +22,8 @@ static NSString *const WatchLinkScript =
     void (^_openVideo)(NSString *videoID);
     void (^_openExternal)(NSURL *url);
     WKWebView *_webView;
-    WKNavigation *_homeLoad;
+    WKNavigation *_pageLoad;
+    BOOL _hasContent;
     UIStackView *_failure;
     UILabel *_reason;
 }
@@ -104,28 +105,38 @@ static NSString *const WatchLinkScript =
 - (void)loadHome {
     _failure.hidden = YES;
     _webView.hidden = NO;
-    _homeLoad = [_webView loadRequest:[NSURLRequest requestWithURL:_homeURL]];
+    _hasContent = NO;
+    _pageLoad = [_webView loadRequest:[NSURLRequest requestWithURL:_homeURL]];
 }
 
 - (void)showFailure:(NSString *)reason {
     // What WebKit reports about this load from here on must not replace the reason.
-    _homeLoad = nil;
+    _pageLoad = nil;
     _reason.text = reason;
     _webView.hidden = YES;
     _failure.hidden = NO;
 }
 
 - (void)navigation:(WKNavigation *)navigation failedWithError:(NSError *)error {
-    // Only the current home load can fail the page. WebKit reports a load that was cancelled here
-    // once more as an error, which can arrive after Retry has started the next load, and a link
-    // whose navigation fails leaves the page it was on.
-    if (navigation != _homeLoad) return;
+    // WebKit can report the cancelled load again after Retry has started its replacement.
+    if (!_pageLoad || navigation != _pageLoad) return;
     // A load that a newer navigation replaced is not a failure.
     if ([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
     [self showFailure:error.localizedDescription];
 }
 
 #pragma mark WKNavigationDelegate
+
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    // Only after commit can a failed link leave the previous page on screen.
+    if (_pageLoad && !_hasContent) _pageLoad = navigation;
+}
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    if (!_pageLoad) return;
+    _pageLoad = navigation;
+    _hasContent = YES;
+}
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
