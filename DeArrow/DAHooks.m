@@ -89,30 +89,30 @@ static NSString *DAURLString(id value) {
     return [resolved isKindOfClass:NSString.class] ? (NSString *)resolved : nil;
 }
 
-static DAImageNodeState *DAImageStateForNode(id node, BOOL create) {
+static void DARunOnMain(void (^block)(void)) {
+    if (NSThread.isMainThread) block();
+    else dispatch_async(dispatch_get_main_queue(), block);
+}
+
+static id DANodeState(id node, const void *key, Class cls, NSHashTable *table, BOOL create) {
     if (!node) return nil;
     os_unfair_lock_lock(&DAHookLock);
-    DAImageNodeState *state = objc_getAssociatedObject(node, DAImageStateKey);
+    id state = objc_getAssociatedObject(node, key);
     if (!state && create) {
-        state = [DAImageNodeState new];
-        objc_setAssociatedObject(node, DAImageStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [DAActiveImageNodes addObject:node];
+        state = [cls new];
+        objc_setAssociatedObject(node, key, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [table addObject:node];
     }
     os_unfair_lock_unlock(&DAHookLock);
     return state;
 }
 
+static DAImageNodeState *DAImageStateForNode(id node, BOOL create) {
+    return DANodeState(node, DAImageStateKey, DAImageNodeState.class, DAActiveImageNodes, create);
+}
+
 static DATitleNodeState *DATitleStateForNode(id node, BOOL create) {
-    if (!node) return nil;
-    os_unfair_lock_lock(&DAHookLock);
-    DATitleNodeState *state = objc_getAssociatedObject(node, DATitleStateKey);
-    if (!state && create) {
-        state = [DATitleNodeState new];
-        objc_setAssociatedObject(node, DATitleStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [DAActiveTitleNodes addObject:node];
-    }
-    os_unfair_lock_unlock(&DAHookLock);
-    return state;
+    return DANodeState(node, DATitleStateKey, DATitleNodeState.class, DAActiveTitleNodes, create);
 }
 
 static void DAClearTitleState(DATitleNodeState *state) {
@@ -265,15 +265,16 @@ static id DASubCardForImageNode(id imageNode, id cell, NSString *videoID) {
 
 static id DACardContainerForImageNode(id imageNode, NSString *videoID) {
     if (!imageNode || !DAELMCellNodeClass) return nil;
-    NSMutableArray *ancestors = [NSMutableArray array];
+    id cell = nil;
     id current = imageNode;
     for (NSUInteger depth = 0; current && depth < 12; depth++) {
-        [ancestors addObject:current];
-        if ([current isKindOfClass:DAELMCellNodeClass]) break;
+        if ([current isKindOfClass:DAELMCellNodeClass]) {
+            cell = current;
+            break;
+        }
         current = DASendObject(current, @selector(supernode));
     }
-    id cell = ancestors.lastObject;
-    if (!cell || ![cell isKindOfClass:DAELMCellNodeClass]) return nil;
+    if (!cell) return nil;
 
     id subCard = DASubCardForImageNode(imageNode, cell, videoID);
     BOOL isMultiVideoShelf = DAContainerHasOtherVideoID(cell, videoID) ||
@@ -330,8 +331,37 @@ static CGFloat DAFontSizeOfAttributedString(NSAttributedString *attr) {
     return [font isKindOfClass:UIFont.class] ? font.pointSize : 0.0;
 }
 
+static void DASetNodeImage(id node, DAImageNodeState *state, UIImage *image) {
+    if (![node respondsToSelector:@selector(setImage:)]) return;
+    os_unfair_lock_lock(&DAHookLock);
+    state.applyingReplacement = YES;
+    os_unfair_lock_unlock(&DAHookLock);
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(node, @selector(setImage:), image);
+    } @catch (__unused NSException *e) {
+    } @finally {
+        os_unfair_lock_lock(&DAHookLock);
+        state.applyingReplacement = NO;
+        os_unfair_lock_unlock(&DAHookLock);
+    }
+}
+
+static void DASetNodeAttributedText(id node, DATitleNodeState *state, NSAttributedString *text) {
+    os_unfair_lock_lock(&DAHookLock);
+    state.applyingReplacement = YES;
+    os_unfair_lock_unlock(&DAHookLock);
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(node, @selector(setAttributedText:), text);
+    } @catch (__unused NSException *e) {
+    } @finally {
+        os_unfair_lock_lock(&DAHookLock);
+        state.applyingReplacement = NO;
+        os_unfair_lock_unlock(&DAHookLock);
+    }
+}
+
 static void DAApplyImageToNodeOnMain(id node, NSString *videoID, NSUInteger generation, UIImage *image) {
-    void (^work)(void) = ^{
+    DARunOnMain(^{
         if (!node || !image) return;
         DAImageNodeState *state = DAImageStateForNode(node, NO);
         if (!state) return;
@@ -341,27 +371,12 @@ static void DAApplyImageToNodeOnMain(id node, NSString *videoID, NSUInteger gene
         if (matches) state.replacementImage = image;
         BOOL shouldApply = matches && DAReplacingThumbnails();
         os_unfair_lock_unlock(&DAHookLock);
-        if (!shouldApply) return;
-
-        if (![node respondsToSelector:@selector(setImage:)]) return;
-        os_unfair_lock_lock(&DAHookLock);
-        state.applyingReplacement = YES;
-        os_unfair_lock_unlock(&DAHookLock);
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(node, @selector(setImage:), image);
-        } @catch (__unused NSException *e) {
-        } @finally {
-            os_unfair_lock_lock(&DAHookLock);
-            state.applyingReplacement = NO;
-            os_unfair_lock_unlock(&DAHookLock);
-        }
-    };
-    if (NSThread.isMainThread) work();
-    else dispatch_async(dispatch_get_main_queue(), work);
+        if (shouldApply) DASetNodeImage(node, state, image);
+    });
 }
 
 static void DAWriteAttributedTitleToNode(id textNode, NSString *videoID, NSString *dearrowTitle) {
-    void (^work)(void) = ^{
+    DARunOnMain(^{
         if (!textNode || dearrowTitle.length == 0) return;
         if (![textNode respondsToSelector:@selector(attributedText)] ||
             ![textNode respondsToSelector:@selector(setAttributedText:)]) {
@@ -405,19 +420,9 @@ static void DAWriteAttributedTitleToNode(id textNode, NSString *videoID, NSStrin
 
         os_unfair_lock_lock(&DAHookLock);
         state.appliedText = replacement;
-        state.applyingReplacement = YES;
         os_unfair_lock_unlock(&DAHookLock);
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(textNode, @selector(setAttributedText:), replacement);
-        } @catch (__unused NSException *e) {
-        } @finally {
-            os_unfair_lock_lock(&DAHookLock);
-            state.applyingReplacement = NO;
-            os_unfair_lock_unlock(&DAHookLock);
-        }
-    };
-    if (NSThread.isMainThread) work();
-    else dispatch_async(dispatch_get_main_queue(), work);
+        DASetNodeAttributedText(textNode, state, replacement);
+    });
 }
 
 static id DAPickTitleTextNodeInCard(id cardContainer, NSString *videoID, BOOL includeFiltered) {
@@ -474,7 +479,7 @@ static BOOL DATitleStillBound(id card, id node, NSString *videoID, DATitleNodeSt
 static void DAApplyTitleToCard(id cardContainer, NSString *videoID, NSString *dearrowTitle,
                                DAImageNodeState *state, NSUInteger generation) {
     if (!cardContainer || videoID.length != 11 || dearrowTitle.length == 0) return;
-    void (^work)(void) = ^{
+    DARunOnMain(^{
         os_unfair_lock_lock(&DAHookLock);
         DAImageNodeState *source = objc_getAssociatedObject(cardContainer, DACardImageKey);
         BOOL current = source == state && source.card == cardContainer &&
@@ -486,13 +491,11 @@ static void DAApplyTitleToCard(id cardContainer, NSString *videoID, NSString *de
         if (titleNode && DATitleStillBound(cardContainer, titleNode, videoID, DATitleStateForNode(titleNode, NO))) {
             DAWriteAttributedTitleToNode(titleNode, videoID, dearrowTitle);
         }
-    };
-    if (NSThread.isMainThread) work();
-    else dispatch_async(dispatch_get_main_queue(), work);
+    });
 }
 
 static void DARestoreTitle(id node, NSString *videoID, BOOL retire) {
-    void (^work)(void) = ^{
+    DARunOnMain(^{
         DATitleNodeState *state = DATitleStateForNode(node, NO);
         if (!state || ![node respondsToSelector:@selector(setAttributedText:)]) return;
         if (retire) {
@@ -514,20 +517,32 @@ static void DARestoreTitle(id node, NSString *videoID, BOOL retire) {
             state.originalAttributedText = nil;
         }
         state.appliedText = nil;
-        state.applyingReplacement = original != nil;
         os_unfair_lock_unlock(&DAHookLock);
-        if (!original) return;
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(node, @selector(setAttributedText:), original);
-        } @catch (__unused NSException *e) {
-        } @finally {
-            os_unfair_lock_lock(&DAHookLock);
-            state.applyingReplacement = NO;
-            os_unfair_lock_unlock(&DAHookLock);
+        if (original) DASetNodeAttributedText(node, state, original);
+    });
+}
+
+static void DAApplyBrandingRecord(id imageNode, id card, NSString *videoID,
+                                  DAImageNodeState *state, NSUInteger generation,
+                                  DABrandingRecord *record, BOOL applyCachedThumbnail) {
+    if (DAReplacingTitles() && record.title.length > 0 && card) {
+        DAApplyTitleToCard(card, videoID, record.title, state, generation);
+    }
+    if (DAReplacingThumbnails() && record.thumbnailTimestamp != nil && imageNode) {
+        UIImage *ready = DACachedThumbnailForVideoID(videoID);
+        if (ready) {
+            if (applyCachedThumbnail) DAApplyImageToNodeOnMain(imageNode, videoID, generation, ready);
+        } else {
+            __weak id weakNode = imageNode;
+            DARequestThumbnailForVideoID(videoID, record.thumbnailTimestamp.doubleValue,
+                                         ^(UIImage *image) {
+                id liveNode = weakNode;
+                if (liveNode && image) {
+                    DAApplyImageToNodeOnMain(liveNode, videoID, generation, image);
+                }
+            });
         }
-    };
-    if (NSThread.isMainThread) work();
-    else dispatch_async(dispatch_get_main_queue(), work);
+    }
 }
 
 static void DANoteImageURL(id imageNode, id urlObj) {
@@ -574,27 +589,12 @@ static void DANoteImageURL(id imageNode, id urlObj) {
 
     if (DAReplacingThumbnails()) {
         UIImage *cachedImg = DACachedThumbnailForVideoID(videoID);
-        if (cachedImg) {
-            DAApplyImageToNodeOnMain(imageNode, videoID, generation, cachedImg);
-        }
+        if (cachedImg) DAApplyImageToNodeOnMain(imageNode, videoID, generation, cachedImg);
     }
 
     DABrandingRecord *cachedBranding = DACachedBrandingForVideoID(videoID);
     if (cachedBranding) {
-        if (DAReplacingTitles() && cachedBranding.title.length > 0 && card) {
-            DAApplyTitleToCard(card, videoID, cachedBranding.title, state, generation);
-        }
-        if (DAReplacingThumbnails() && cachedBranding.thumbnailTimestamp != nil &&
-            !DACachedThumbnailForVideoID(videoID)) {
-            __weak id weakNode = imageNode;
-            DARequestThumbnailForVideoID(videoID, cachedBranding.thumbnailTimestamp.doubleValue,
-                                         ^(UIImage *image) {
-                id strongNode = weakNode;
-                if (strongNode && image) {
-                    DAApplyImageToNodeOnMain(strongNode, videoID, generation, image);
-                }
-            });
-        }
+        DAApplyBrandingRecord(imageNode, card, videoID, state, generation, cachedBranding, NO);
         return;
     }
 
@@ -602,25 +602,7 @@ static void DANoteImageURL(id imageNode, id urlObj) {
     __weak id weakCard = card;
     DARequestBrandingForVideoID(videoID, ^(DABrandingRecord *record, BOOL networkError) {
         if (networkError || !record) return;
-        id strongNode = weakNode;
-        id strongCard = weakCard;
-        if (DAReplacingTitles() && record.title.length > 0 && strongCard) {
-            DAApplyTitleToCard(strongCard, videoID, record.title, state, generation);
-        }
-        if (DAReplacingThumbnails() && record.thumbnailTimestamp != nil && strongNode) {
-            UIImage *ready = DACachedThumbnailForVideoID(videoID);
-            if (ready) {
-                DAApplyImageToNodeOnMain(strongNode, videoID, generation, ready);
-            } else {
-                DARequestThumbnailForVideoID(videoID, record.thumbnailTimestamp.doubleValue,
-                                             ^(UIImage *image) {
-                    id liveNode = weakNode;
-                    if (liveNode && image) {
-                        DAApplyImageToNodeOnMain(liveNode, videoID, generation, image);
-                    }
-                });
-            }
-        }
+        DAApplyBrandingRecord(weakNode, weakCard, videoID, state, generation, record, YES);
     });
 }
 
@@ -690,6 +672,20 @@ static void HookedASSetImage(id self, SEL _cmd, UIImage *image) {
     ((void (*)(id, SEL, id))OriginalASSetImage)(self, _cmd, toSet);
 }
 
+static void DAPruneStaleActiveTitleState(DATitleNodeState *state, NSString *activeID, NSString *text) {
+    if (!state) return;
+    os_unfair_lock_lock(&DAHookLock);
+    BOOL matchesApplied = state.appliedText.length > 0 &&
+                          [text isEqualToString:state.appliedText.string];
+    BOOL matchesOrig = state.originalAttributedText.string.length > 0 &&
+                       [text isEqualToString:state.originalAttributedText.string];
+    BOOL keep = activeID.length == 11 &&
+                [state.videoID isEqualToString:activeID] &&
+                (matchesApplied || matchesOrig);
+    os_unfair_lock_unlock(&DAHookLock);
+    if (!keep) DAClearTitleState(state);
+}
+
 static void HookedELMTextApplyProperties(id self, SEL _cmd) {
     ((void (*)(id, SEL))OriginalTextApplyProperties)(self, _cmd);
 
@@ -742,18 +738,7 @@ static void HookedELMTextApplyProperties(id self, SEL _cmd) {
         return;
     }
 
-    if (existing) {
-        os_unfair_lock_lock(&DAHookLock);
-        BOOL matchesApplied = existing.appliedText.length > 0 &&
-                              [text isEqualToString:existing.appliedText.string];
-        BOOL matchesOrig = existing.originalAttributedText.string.length > 0 &&
-                           [text isEqualToString:existing.originalAttributedText.string];
-        BOOL keepForActive = activeID.length == 11 &&
-                             [existing.videoID isEqualToString:activeID] &&
-                             (matchesApplied || matchesOrig);
-        os_unfair_lock_unlock(&DAHookLock);
-        if (!keepForActive) DAClearTitleState(existing);
-    }
+    DAPruneStaleActiveTitleState(existing, activeID, text);
 }
 
 static void DAObservePlayerVideoID(id value) {
@@ -821,23 +806,14 @@ static void HookedFormattedLabelSetText(id self, SEL _cmd, NSAttributedString *v
 
     if (existing && !isApplying && !replaced) {
         NSString *incoming = [value isKindOfClass:NSAttributedString.class] ? value.string : nil;
-        os_unfair_lock_lock(&DAHookLock);
-        BOOL matchesApplied = existing.appliedText.length > 0 &&
-                              [incoming isEqualToString:existing.appliedText.string];
-        BOOL matchesOrig = existing.originalAttributedText.string.length > 0 &&
-                           [incoming isEqualToString:existing.originalAttributedText.string];
-        BOOL keep = activeID.length == 11 &&
-                    [existing.videoID isEqualToString:activeID] &&
-                    (matchesApplied || matchesOrig);
-        os_unfair_lock_unlock(&DAHookLock);
-        if (!keep) DAClearTitleState(existing);
+        DAPruneStaleActiveTitleState(existing, activeID, incoming);
     }
 
     ((void (*)(id, SEL, id))OriginalFormattedLabelSetText)(self, _cmd, toSet);
 }
 
 void DARefreshActiveNodes(void) {
-    void (^work)(void) = ^{
+    DARunOnMain(^{
         BOOL thumbsOn = DAReplacingThumbnails();
         BOOL titlesOn = DAReplacingTitles();
 
@@ -854,21 +830,11 @@ void DARefreshActiveNodes(void) {
             os_unfair_lock_lock(&DAHookLock);
             NSString *vid = st.videoID;
             UIImage *orig = st.originalImage;
-            UIImage *repl = st.replacementImage ?: (vid ? DACachedThumbnailForVideoID(vid) : nil);
-            UIImage *target = thumbsOn ? repl : orig;
-            if (target) st.applyingReplacement = YES;
+            UIImage *repl = st.replacementImage;
             os_unfair_lock_unlock(&DAHookLock);
-            if (target && [node respondsToSelector:@selector(setImage:)]) {
-                @try {
-                    ((void (*)(id, SEL, id))objc_msgSend)(node, @selector(setImage:), target);
-                } @catch (__unused NSException *e) {
-                }
-            }
-            if (target) {
-                os_unfair_lock_lock(&DAHookLock);
-                st.applyingReplacement = NO;
-                os_unfair_lock_unlock(&DAHookLock);
-            }
+            if (thumbsOn && !repl && vid) repl = DACachedThumbnailForVideoID(vid);
+            UIImage *target = thumbsOn ? repl : orig;
+            if (target) DASetNodeImage(node, st, target);
         }
 
         for (id node in txtNodes) {
@@ -898,9 +864,7 @@ void DARefreshActiveNodes(void) {
             }
             DARestoreTitle(node, vid, NO);
         }
-    };
-    if (NSThread.isMainThread) work();
-    else dispatch_async(dispatch_get_main_queue(), work);
+    });
 }
 
 BOOL DAInstallHooks(void) {
