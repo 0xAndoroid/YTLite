@@ -3,12 +3,7 @@
 // Native YouTube Settings integration via YouGroupSettings (+[YTSettingsGroupData tweaks]),
 // matching HackerTube/HKTSettings.m. Appears under Settings -> Tweaks -> DeArrow.
 @protocol DASettingsGroupData
-- (NSArray<NSNumber *> *)orderedCategories;
 - (NSUInteger)type;
-@end
-
-@protocol DASettingsSectionItemManager
-- (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry;
 @end
 
 @protocol DASettingsDataDelegate
@@ -64,6 +59,22 @@ static NSArray<NSNumber *> *HookedOrderedCategories(id self, SEL _cmd) {
     return [@[ @(DASettingsCategory) ] arrayByAddingObjectsFromArray:categories];
 }
 
+static void DAAddSwitchItem(NSMutableArray *rows, Class<DASettingsSectionItem> items,
+                            NSString *title, NSString *description, NSString *identifier,
+                            BOOL on, void (*setter)(BOOL)) {
+    id item = [items switchItemWithTitle:title
+                        titleDescription:description
+                 accessibilityIdentifier:identifier
+                                switchOn:on
+                             switchBlock:^BOOL(id cell, BOOL value) {
+                                 (void)cell;
+                                 setter(value);
+                                 return YES;
+                             }
+                           settingItemId:0];
+    if (item) [rows addObject:item];
+}
+
 static void HookedUpdateSection(id self, SEL _cmd, NSUInteger category, id entry) {
     if (category != DASettingsCategory) {
         ((void (*)(id, SEL, NSUInteger, id))OriginalUpdateSection)(self, _cmd, category, entry);
@@ -80,45 +91,18 @@ static void HookedUpdateSection(id self, SEL _cmd, NSUInteger category, id entry
     if (!items) return;
 
     NSMutableArray *rows = [NSMutableArray array];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 
-    id enableToggle = [items
-        switchItemWithTitle:@"Enable DeArrow"
-           titleDescription:@"Replace clickbait titles and thumbnails with community submissions from DeArrow."
-    accessibilityIdentifier:@"dearrow.enabled"
-                   switchOn:DAIsEnabled()
-                switchBlock:^BOOL(id cell, BOOL on) {
-                    (void)cell;
-                    DASetEnabled(on);
-                    return YES;
-                }
-              settingItemId:0];
-    if (enableToggle) [rows addObject:enableToggle];
-
-    id titleToggle = [items
-        switchItemWithTitle:@"Replace titles"
-           titleDescription:@"Use community-submitted titles from DeArrow. Videos without a submission keep their original title."
-    accessibilityIdentifier:@"dearrow.titles"
-                   switchOn:[NSUserDefaults.standardUserDefaults boolForKey:DAReplaceTitlesKey]
-                switchBlock:^BOOL(id cell, BOOL on) {
-                    (void)cell;
-                    DASetReplaceTitles(on);
-                    return YES;
-                }
-              settingItemId:0];
-    if (titleToggle) [rows addObject:titleToggle];
-
-    id thumbToggle = [items
-        switchItemWithTitle:@"Replace thumbnails"
-           titleDescription:@"Use community-submitted thumbnail frames from DeArrow. Videos without a submission keep their original thumbnail."
-    accessibilityIdentifier:@"dearrow.thumbnails"
-                   switchOn:[NSUserDefaults.standardUserDefaults boolForKey:DAReplaceThumbnailsKey]
-                switchBlock:^BOOL(id cell, BOOL on) {
-                    (void)cell;
-                    DASetReplaceThumbnails(on);
-                    return YES;
-                }
-              settingItemId:0];
-    if (thumbToggle) [rows addObject:thumbToggle];
+    DAAddSwitchItem(rows, items, @"Enable DeArrow",
+                    @"Replace clickbait titles and thumbnails with community submissions from DeArrow.",
+                    @"dearrow.enabled", DAIsEnabled(), DASetEnabled);
+    DAAddSwitchItem(rows, items, @"Replace titles",
+                    @"Use community-submitted titles from DeArrow. Videos without a submission keep their original title.",
+                    @"dearrow.titles", [defaults boolForKey:DAReplaceTitlesKey], DASetReplaceTitles);
+    DAAddSwitchItem(rows, items, @"Replace thumbnails",
+                    @"Use community-submitted thumbnail frames from DeArrow. Videos without a submission keep their original thumbnail.",
+                    @"dearrow.thumbnails", [defaults boolForKey:DAReplaceThumbnailsKey],
+                    DASetReplaceThumbnails);
 
     if ([(Class)items respondsToSelector:@selector(itemWithTitle:titleDescription:accessibilityIdentifier:detailTextBlock:selectBlock:)]) {
         id clearCache = [items
@@ -156,21 +140,24 @@ BOOL DAInstallSettings(void) {
     Ivar delegateIvar = class_getInstanceVariable(manager, "_dataDelegate");
     if (!delegateIvar || ivar_getTypeEncoding(delegateIvar)[0] != '@') return NO;
 
+    SEL orderedSel = @selector(orderedCategories);
+    const char *orderedTypes = "@16@0:8";
+    SEL updateSel = @selector(updateSectionForCategory:withEntry:);
+    const char *updateTypes = "v32@0:8Q16@24";
+
     if (!DAMethodMatches(sectionItem,
                          @selector(switchItemWithTitle:titleDescription:accessibilityIdentifier:switchOn:switchBlock:settingItemId:),
                          "@56@0:8@16@24@32B40@?44i52", NO) ||
         !DAMethodMatches(groups, @selector(type), "Q16@0:8", YES) ||
-        !DAMethodMatches(groups, @selector(orderedCategories), "@16@0:8", YES) ||
-        !DAMethodMatches(manager, @selector(updateSectionForCategory:withEntry:),
-                         "v32@0:8Q16@24", YES)) {
+        !DAMethodMatches(groups, orderedSel, orderedTypes, YES) ||
+        !DAMethodMatches(manager, updateSel, updateTypes, YES)) {
         return NO;
     }
 
     BOOL ok = YES;
-    ok &= DAReplaceMethod(groups, @selector(orderedCategories), "@16@0:8", YES,
+    ok &= DAReplaceMethod(groups, orderedSel, orderedTypes, YES,
                           (IMP)HookedOrderedCategories, &OriginalOrderedCategories);
-    ok &= DAReplaceMethod(manager, @selector(updateSectionForCategory:withEntry:),
-                          "v32@0:8Q16@24", YES,
+    ok &= DAReplaceMethod(manager, updateSel, updateTypes, YES,
                           (IMP)HookedUpdateSection, &OriginalUpdateSection);
     return ok;
 }

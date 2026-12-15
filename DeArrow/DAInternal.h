@@ -5,10 +5,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-extern NSString *const DAEnabledKey;
 extern NSString *const DAReplaceTitlesKey;
 extern NSString *const DAReplaceThumbnailsKey;
-extern NSString *const DAPreferencesDidChangeNotification;
 
 void DARegisterDefaultPreferences(void);
 BOOL DAIsEnabled(void);
@@ -23,12 +21,10 @@ BOOL DAReplaceMethod(Class _Nullable cls, SEL selector, const char *expectedType
                      IMP replacement, IMP _Nullable *_Nullable originalOut);
 
 @interface DABrandingRecord : NSObject
-@property (nonatomic, copy, readonly) NSString *videoID;
 @property (nonatomic, copy, readonly, nullable) NSString *title;
 @property (nonatomic, strong, readonly, nullable) NSNumber *thumbnailTimestamp;
-- (instancetype)initWithVideoID:(NSString *)videoID
-                          title:(nullable NSString *)title
-             thumbnailTimestamp:(nullable NSNumber *)thumbnailTimestamp;
+- (instancetype)initWithTitle:(nullable NSString *)title
+           thumbnailTimestamp:(nullable NSNumber *)thumbnailTimestamp;
 @end
 
 NSString *_Nullable DAExtractVideoIDFromURLString(NSString *_Nullable urlString);
