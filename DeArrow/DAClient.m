@@ -10,12 +10,10 @@
 
 @implementation DABrandingRecord
 
-- (instancetype)initWithVideoID:(NSString *)videoID
-                          title:(nullable NSString *)title
-             thumbnailTimestamp:(nullable NSNumber *)thumbnailTimestamp {
+- (instancetype)initWithTitle:(nullable NSString *)title
+           thumbnailTimestamp:(nullable NSNumber *)thumbnailTimestamp {
     self = [super init];
     if (self) {
-        _videoID = [videoID copy];
         _title = title.length > 0 ? [title copy] : nil;
         _thumbnailTimestamp = thumbnailTimestamp;
     }
@@ -111,50 +109,40 @@ static NSInteger DANumberInteger(id value, NSInteger fallback) {
     return [value isKindOfClass:NSNumber.class] ? [(NSNumber *)value integerValue] : fallback;
 }
 
+static NSDictionary *DATrustedFirstEntry(NSDictionary *payload, NSString *key) {
+    NSArray *entries = [payload[key] isKindOfClass:NSArray.class] ? payload[key] : nil;
+    NSDictionary *best = [entries.firstObject isKindOfClass:NSDictionary.class]
+        ? entries.firstObject : nil;
+    if (!best || DANumberBool(best[@"original"])) return nil;
+    BOOL trusted = DANumberBool(best[@"locked"]) || DANumberInteger(best[@"votes"], -1) >= 0;
+    return trusted ? best : nil;
+}
+
 DABrandingRecord *DAParseBrandingJSON(NSString *videoID, id json) {
-    NSString *validID = DAValidateVideoID(videoID);
-    if (!validID || ![json isKindOfClass:NSDictionary.class]) return nil;
+    if (!DAValidateVideoID(videoID) || ![json isKindOfClass:NSDictionary.class]) return nil;
     NSDictionary *payload = (NSDictionary *)json;
 
     NSString *resolvedTitle = nil;
-    NSArray *titles = [payload[@"titles"] isKindOfClass:NSArray.class] ? payload[@"titles"] : nil;
-    NSDictionary *bestTitle = [titles.firstObject isKindOfClass:NSDictionary.class]
-        ? titles.firstObject : nil;
-    if (bestTitle) {
-        BOOL locked = DANumberBool(bestTitle[@"locked"]);
-        BOOL hasVotes = [bestTitle[@"votes"] isKindOfClass:NSNumber.class];
-        BOOL trusted = locked || (hasVotes && DANumberInteger(bestTitle[@"votes"], -1) >= 0);
-        BOOL isOriginal = DANumberBool(bestTitle[@"original"]);
-        id rawTitle = bestTitle[@"title"];
-        if (trusted && !isOriginal && [rawTitle isKindOfClass:NSString.class]) {
-            NSString *cleaned = [(NSString *)rawTitle stringByReplacingOccurrencesOfString:@">"
-                                                                                withString:@""];
-            cleaned = [cleaned stringByTrimmingCharactersInSet:
-                                   NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (cleaned.length > 0) resolvedTitle = cleaned;
-        }
+    NSDictionary *bestTitle = DATrustedFirstEntry(payload, @"titles");
+    id rawTitle = bestTitle[@"title"];
+    if ([rawTitle isKindOfClass:NSString.class]) {
+        NSString *cleaned = [(NSString *)rawTitle stringByReplacingOccurrencesOfString:@">"
+                                                                            withString:@""];
+        cleaned = [cleaned stringByTrimmingCharactersInSet:
+                               NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (cleaned.length > 0) resolvedTitle = cleaned;
     }
 
     NSNumber *resolvedTimestamp = nil;
-    NSArray *thumbnails = [payload[@"thumbnails"] isKindOfClass:NSArray.class]
-        ? payload[@"thumbnails"] : nil;
-    NSDictionary *bestThumb = [thumbnails.firstObject isKindOfClass:NSDictionary.class]
-        ? thumbnails.firstObject : nil;
-    if (bestThumb) {
-        BOOL locked = DANumberBool(bestThumb[@"locked"]);
-        BOOL hasVotes = [bestThumb[@"votes"] isKindOfClass:NSNumber.class];
-        BOOL trusted = locked || (hasVotes && DANumberInteger(bestThumb[@"votes"], -1) >= 0);
-        BOOL isOriginal = DANumberBool(bestThumb[@"original"]);
-        id rawTimestamp = bestThumb[@"timestamp"];
-        if (trusted && !isOriginal && [rawTimestamp isKindOfClass:NSNumber.class]) {
-            double ts = [(NSNumber *)rawTimestamp doubleValue];
-            if (isfinite(ts) && ts >= 0.0) resolvedTimestamp = (NSNumber *)rawTimestamp;
-        }
+    NSDictionary *bestThumb = DATrustedFirstEntry(payload, @"thumbnails");
+    id rawTimestamp = bestThumb[@"timestamp"];
+    if ([rawTimestamp isKindOfClass:NSNumber.class]) {
+        double ts = [(NSNumber *)rawTimestamp doubleValue];
+        if (isfinite(ts) && ts >= 0.0) resolvedTimestamp = (NSNumber *)rawTimestamp;
     }
 
-    return [[DABrandingRecord alloc] initWithVideoID:validID
-                                               title:resolvedTitle
-                                  thumbnailTimestamp:resolvedTimestamp];
+    return [[DABrandingRecord alloc] initWithTitle:resolvedTitle
+                                thumbnailTimestamp:resolvedTimestamp];
 }
 
 static void DAInitClientLocked(void) {
@@ -231,7 +219,7 @@ static DABrandingRecord *DAFreshRecordLocked(NSString *videoID) {
     }
     NSString *title = [entry[@"ti"] isKindOfClass:NSString.class] ? entry[@"ti"] : nil;
     NSNumber *ts = [entry[@"t"] isKindOfClass:NSNumber.class] ? entry[@"t"] : nil;
-    return [[DABrandingRecord alloc] initWithVideoID:videoID title:title thumbnailTimestamp:ts];
+    return [[DABrandingRecord alloc] initWithTitle:title thumbnailTimestamp:ts];
 }
 
 DABrandingRecord *DACachedBrandingForVideoID(NSString *videoID) {
@@ -342,15 +330,11 @@ static void DAStartBrandingFetch(NSString *videoID, uint64_t epoch) {
               if (error != nil || http == nil) {
                   networkError = YES;
               } else if (http.statusCode == 404) {
-                  record = [[DABrandingRecord alloc] initWithVideoID:videoID
-                                                               title:nil
-                                                  thumbnailTimestamp:nil];
+                  record = [[DABrandingRecord alloc] initWithTitle:nil thumbnailTimestamp:nil];
               } else if (http.statusCode == 200 && data.length > 0) {
                   id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
                   record = DAParseBrandingJSON(videoID, json)
-                      ?: [[DABrandingRecord alloc] initWithVideoID:videoID
-                                                             title:nil
-                                                thumbnailTimestamp:nil];
+                      ?: [[DABrandingRecord alloc] initWithTitle:nil thumbnailTimestamp:nil];
               } else {
                   networkError = YES;
               }

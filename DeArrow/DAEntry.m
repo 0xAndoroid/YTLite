@@ -2,10 +2,9 @@
 
 #import <stdatomic.h>
 
-NSString *const DAEnabledKey = @"DeArrowEnabled";
+static NSString *const DAEnabledKey = @"DeArrowEnabled";
 NSString *const DAReplaceTitlesKey = @"DeArrowReplaceTitles";
 NSString *const DAReplaceThumbnailsKey = @"DeArrowReplaceThumbnails";
-NSString *const DAPreferencesDidChangeNotification = @"ee.andrew.youtube.dearrow.preferencesChanged";
 
 static atomic_int DAEnabledCache = -1;
 static atomic_int DATitlesCache = -1;
@@ -30,72 +29,62 @@ static void DAReloadPreferenceCaches(void) {
     atomic_store(&DAThumbsCache, [defaults boolForKey:DAReplaceThumbnailsKey] ? 1 : 0);
 }
 
-static void DAPostPreferencesChanged(void) {
+static BOOL DAReadCachedBool(atomic_int *slot) {
+    int cached = atomic_load(slot);
+    if (cached >= 0) return cached != 0;
     DAReloadPreferenceCaches();
-    void (^notify)(void) = ^{
-        [NSNotificationCenter.defaultCenter postNotificationName:DAPreferencesDidChangeNotification
-                                                          object:nil];
-        DARefreshActiveNodes();
-    };
-    if (NSThread.isMainThread) notify();
-    else dispatch_async(dispatch_get_main_queue(), notify);
+    return atomic_load(slot) != 0;
+}
+
+static void DASetBoolPreference(NSString *key, BOOL enabled) {
+    DARegisterDefaultPreferences();
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:key];
+    DAReloadPreferenceCaches();
+    DARefreshActiveNodes();
 }
 
 BOOL DAIsEnabled(void) {
-    int cached = atomic_load(&DAEnabledCache);
-    if (cached >= 0) return cached != 0;
-    DAReloadPreferenceCaches();
-    return atomic_load(&DAEnabledCache) != 0;
+    return DAReadCachedBool(&DAEnabledCache);
 }
 
 BOOL DAReplacingTitles(void) {
-    if (!DAIsEnabled()) return NO;
-    int cached = atomic_load(&DATitlesCache);
-    if (cached >= 0) return cached != 0;
-    DAReloadPreferenceCaches();
-    return atomic_load(&DATitlesCache) != 0;
+    return DAIsEnabled() && DAReadCachedBool(&DATitlesCache);
 }
 
 BOOL DAReplacingThumbnails(void) {
-    if (!DAIsEnabled()) return NO;
-    int cached = atomic_load(&DAThumbsCache);
-    if (cached >= 0) return cached != 0;
-    DAReloadPreferenceCaches();
-    return atomic_load(&DAThumbsCache) != 0;
+    return DAIsEnabled() && DAReadCachedBool(&DAThumbsCache);
 }
 
 void DASetEnabled(BOOL enabled) {
-    DARegisterDefaultPreferences();
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DAEnabledKey];
-    DAPostPreferencesChanged();
+    DASetBoolPreference(DAEnabledKey, enabled);
 }
 
 void DASetReplaceTitles(BOOL enabled) {
-    DARegisterDefaultPreferences();
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DAReplaceTitlesKey];
-    DAPostPreferencesChanged();
+    DASetBoolPreference(DAReplaceTitlesKey, enabled);
 }
 
 void DASetReplaceThumbnails(BOOL enabled) {
-    DARegisterDefaultPreferences();
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DAReplaceThumbnailsKey];
-    DAPostPreferencesChanged();
+    DASetBoolPreference(DAReplaceThumbnailsKey, enabled);
+}
+
+static Method DAMatchedMethod(Class cls, SEL selector, const char *expectedTypes, BOOL isInstance) {
+    if (!cls || !selector || !expectedTypes) return NULL;
+    Method method = isInstance ? class_getInstanceMethod(cls, selector)
+                               : class_getClassMethod(cls, selector);
+    if (!method) return NULL;
+    const char *actual = method_getTypeEncoding(method);
+    return (actual != NULL && strcmp(actual, expectedTypes) == 0) ? method : NULL;
 }
 
 BOOL DAMethodMatches(Class cls, SEL selector, const char *expectedTypes, BOOL isInstance) {
-    if (!cls || !selector || !expectedTypes) return NO;
-    Method method = isInstance ? class_getInstanceMethod(cls, selector)
-                               : class_getClassMethod(cls, selector);
-    if (!method) return NO;
-    const char *actual = method_getTypeEncoding(method);
-    return actual != NULL && strcmp(actual, expectedTypes) == 0;
+    return DAMatchedMethod(cls, selector, expectedTypes, isInstance) != NULL;
 }
 
 BOOL DAReplaceMethod(Class cls, SEL selector, const char *expectedTypes, BOOL isInstance,
                      IMP replacement, IMP *originalOut) {
-    if (!DAMethodMatches(cls, selector, expectedTypes, isInstance) || !replacement) return NO;
-    Method method = isInstance ? class_getInstanceMethod(cls, selector)
-                               : class_getClassMethod(cls, selector);
+    if (!replacement) return NO;
+    Method method = DAMatchedMethod(cls, selector, expectedTypes, isInstance);
+    if (!method) return NO;
     if (originalOut) *originalOut = method_getImplementation(method);
     Class owner = isInstance ? cls : object_getClass(cls);
     // Override on target class only; superclasses and sibling subclasses keep their original IMP.
