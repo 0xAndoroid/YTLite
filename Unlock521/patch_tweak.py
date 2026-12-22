@@ -24,13 +24,17 @@ RELEASES = {
         "6.0.1",
         ((0xCA424, 0xCA79C), (0xCB480, 0xCB0EC)),
     ),
+    "188bfe5c372c865388f018e26635d7f93001c74a1ae8c0302632cbe8648bb9ff": (
+        "6.0.3",
+        ((0xC9734, 0xC957C), (0xCA2F4, 0xCA3F0)),
+    ),
 }
 
 
 def patch_binary(data):
     release = RELEASES.get(hashlib.sha256(data).hexdigest())
     if release is None:
-        raise ValueError("Unsupported YTLite binary; expected an unmodified 5.2.1, 5.2.2, 6.0 or 6.0.1 arm64 release")
+        raise ValueError("Unsupported YTLite binary; expected an unmodified 5.2.1, 5.2.2, 6.0, 6.0.1 or 6.0.3 arm64 release")
 
     version, branches = release
     patched = bytearray(data)
@@ -45,6 +49,10 @@ def patch_binary(data):
         # 6.0.1 registration only defers callbacks. Tail-call dispatch_async(main, block):
         # mov x1,x0; adrp x0,0x20d1000; ldr x0,[x0,#0x870]; b 0x17b0b58
         patched[0xC7680:0xC7690] = bytes.fromhex("e10300aa 400001d0 003844f9 33a55b14")
+    elif version == "6.0.3":
+        # 6.0.3 registration only defers callbacks. Tail-call dispatch_async(main, block):
+        # mov x1,x0; adrp x0,0x20fd000; ldr x0,[x0,#0x8a8]; b 0x17cbb20
+        patched[0xC6660:0xC6670] = bytes.fromhex("e10300aa a00101f0 005444f9 2d155c14")
     return version, patched
 
 

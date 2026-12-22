@@ -1,8 +1,8 @@
 # Unlock
 
 The build helper patches the upstream package before IPA injection/signing.
-Supported inputs: unmodified YTLite 5.2.1, 5.2.2 and 6.0 `iphoneos-arm` release
-packages (containing arm64 binaries).
+Supported inputs: unmodified YTLite 5.2.1, 5.2.2, 6.0, 6.0.1 and 6.0.3
+`iphoneos-arm` release packages (containing arm64 binaries).
 Other binaries stop the build; offsets are checked against the full SHA-256.
 
 | Component | Behavior |

@@ -30,9 +30,10 @@ STACK = 0x4400000
 SYMBOLS = {
     "6.0": {"_ytpBool": 0xC1DDC, "_ytpInt": 0xC2AA4, "_ptnRegisterBlock": 0xBF314},
     "6.0.1": {"_ytpBool": 0xCA154, "_ytpInt": 0xCAE1C, "_ptnRegisterBlock": 0xC7680},
+    "6.0.3": {"_ytpBool": 0xC90C8, "_ytpInt": 0xC9D98, "_ptnRegisterBlock": 0xC6660},
 }
-ACCESS_CHECK = {"6.0": 0xC24BC, "6.0.1": 0xCA830}
-STATE = {"6.0": (0x2363040, 0x2363080), "6.0.1": (0x2375748, 0x2375788)}  # (locked, once)
+ACCESS_CHECK = {"6.0": 0xC24BC, "6.0.1": 0xCA830, "6.0.3": 0xC97A8}
+STATE = {"6.0": (0x2363040, 0x2363080), "6.0.1": (0x2375748, 0x2375788), "6.0.3": (0x23A98E0, 0x23A9920)}  # (locked, once)
 
 
 class Runtime:
@@ -104,7 +105,7 @@ class Runtime:
                 raise AssertionError(f"Unexpected selector: {selector}")
         elif name == "_dispatch_async":
             assert self.imports[x0] == "__dispatch_main_q", "Hook installation left the main queue"
-            if self.version in ("6.0", "6.0.1"):
+            if self.version in ("6.0", "6.0.1", "6.0.3"):
                 captured = x1
             else:
                 captured, = struct.unpack("<Q", bytes(vm.mem_read(x1 + 32, 8)))
@@ -142,7 +143,7 @@ def verify(data):
     for ready in (False, True):
         runtime = Runtime(data, version, ready=ready)
         runtime.call("_ptnRegisterBlock", BLOCK)
-        dispatches = ready and version not in ("6.0", "6.0.1")
+        dispatches = ready and version not in ("6.0", "6.0.1", "6.0.3")
         assert runtime.queued == ([BLOCK] if dispatches else [])
         assert runtime.deferred == ([] if dispatches else [BLOCK])
         runtime = Runtime(patched, version, ready=ready)
