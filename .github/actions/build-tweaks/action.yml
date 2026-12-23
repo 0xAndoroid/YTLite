@@ -153,8 +153,16 @@ runs:
 
     - name: Clone YTUHD
       if: ${{ inputs.enable_ytuhd == 'true' }}
+      uses: actions/checkout@v6
+      with:
+        repository: Tonwalter888/YTUHD
+        ref: 2a8fa43549e0d231fbbf391402166185538c5efb
+        path: YTUHD
+
+    - name: Patch YTUHD for current player selectors
+      if: ${{ inputs.enable_ytuhd == 'true' }}
       shell: bash
-      run: git clone --quiet --depth=1 https://github.com/Tonwalter888/YTUHD.git
+      run: git -C YTUHD apply ../.github/actions/build-tweaks/ytuhd-fix-playback.patch
 
     - name: Clone Return-YouTube-Dislikes
       if: ${{ inputs.enable_ryd == 'true' }}
